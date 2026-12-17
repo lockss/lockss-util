@@ -45,35 +45,45 @@ import org.lockss.util.rest.exception.LockssRestHttpException;
 import org.lockss.util.rest.exception.LockssRestNetworkException;
 import org.lockss.util.rest.multipart.MultipartMessageHttpMessageConverter;
 import org.lockss.util.time.TimerUtil;
+import org.apache.hc.core5.http.ConnectionClosedException;
 import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslOptions;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.core.ResolvableType;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.http.converter.FormHttpMessageConverter;
+import org.springframework.http.converter.GenericHttpMessageConverter;
 import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.HttpMessageConverters;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.converter.ResourceHttpMessageConverter;
-import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.web.client.DefaultResponseErrorHandler;
+import org.springframework.http.converter.SmartHttpMessageConverter;
+import org.springframework.util.MimeTypeUtils;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
-import org.springframework.web.client.RestTemplate;
-import org.springframework.web.util.UriComponents;
+import org.springframework.web.util.DefaultUriBuilderFactory;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.ConnectException;
+import java.net.SocketException;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Utility methods used for invoking REST services.
@@ -91,8 +101,8 @@ public class RestUtil {
   /**
    * Performs a call to a REST service with the default retry backoffs
    *
-   * @param restTemplate
-   *          A RestTemplate with the REST template to be used to access the
+   * @param restClient
+   *          A RestClient to be used to access the
    *          REST service.
    * @param uri
    *          A String with the URI of the request to the REST service.
@@ -110,11 +120,11 @@ public class RestUtil {
    * @throws LockssRestException
    *           if there are problems making the request to the REST service.
    */
-  public static <T> ResponseEntity<T> callRestService(RestTemplate restTemplate,
+  public static <T> ResponseEntity<T> callRestService(RestClient restClient,
       URI uri, HttpMethod method, HttpEntity<?> requestEntity,
       Class<T> responseType, String clientExceptionMessage)
 	  throws LockssRestException {
-    return callRestService(restTemplate, uri, method, requestEntity,
+    return callRestService(restClient, uri, method, requestEntity,
                            responseType, clientExceptionMessage,
                            null);
   }
@@ -122,8 +132,8 @@ public class RestUtil {
   /**
    * Performs a call to a REST service, once with no retries.
    *
-   * @param restTemplate
-   *          A RestTemplate with the REST template to be used to access the
+   * @param restClient
+   *          A RestClient to be used to access the
    *          REST service.
    * @param uri
    *          A String with the URI of the request to the REST service.
@@ -142,11 +152,11 @@ public class RestUtil {
    *           if there are problems making the request to the REST service.
    */
   public static <T> ResponseEntity<T> callRestServiceNoRetry(
-      RestTemplate restTemplate,
+      RestClient restClient,
       URI uri, HttpMethod method, HttpEntity<?> requestEntity,
       Class<T> responseType, String clientExceptionMessage)
 	  throws LockssRestException {
-    return callRestService(restTemplate, uri, method, requestEntity,
+    return callRestService(restClient, uri, method, requestEntity,
                            responseType, clientExceptionMessage,
                            NO_RETRY_BACKOFFS);
   }
@@ -154,8 +164,8 @@ public class RestUtil {
   /**
    * Performs a call to a REST service.
    *
-   * @param restTemplate
-   *          A RestTemplate with the REST template to be used to access the
+   * @param restClient
+   *          A RestClient to be used to access the
    *          REST service.
    * @param uri
    *          A String with the URI of the request to the REST service.
@@ -176,7 +186,7 @@ public class RestUtil {
    * @throws LockssRestException
    *           if there are problems making the request to the REST service.
    */
-  public static <T> ResponseEntity<T> callRestService(RestTemplate restTemplate,
+  public static <T> ResponseEntity<T> callRestService(RestClient restClient,
       URI uri, HttpMethod method, HttpEntity<?> requestEntity,
       Class<T> responseType, String clientExceptionMessage,
       long[] retryBackoffs)
@@ -194,7 +204,7 @@ public class RestUtil {
     int retryIx = 0;
     while (true) {
       try {
-        return RestUtil.callRestServiceOnce(restTemplate, uri, method,
+        return RestUtil.callRestServiceOnce(restClient, uri, method,
                                             requestEntity, responseType,
                                             clientExceptionMessage);
       } catch (LockssRestNetworkException lrne) {
@@ -230,14 +240,39 @@ public class RestUtil {
 
 
 
-  public static <T> ResponseEntity<T> callRestServiceOnce(RestTemplate restTemplate,
+  /**
+   * Performs a single call to a REST service, with no retries.
+   *
+   * @param restClient
+   *          A RestClient to be used to access the REST service.
+   * @param uri
+   *          A URI with the URI of the request to the REST service.
+   * @param method
+   *          An HttpMethod with the method of the request to the REST service.
+   * @param requestEntity
+   *          An HttpEntity with the entity of the request to the REST service.
+   * @param responseType
+   *          A {@code Class<T>} with the expected type of the response to the
+   *          request to the REST service.
+   * @param clientExceptionMessage
+   *          A String with the message to be returned if there are errors.
+   * @return a {@code ResponseEntity<T>} with the response to the request to the
+   *         REST service.
+   * @throws LockssRestHttpException
+   *           if the REST service returns a non-2xx response.
+   * @throws LockssRestNetworkException
+   *           if there are network problems making the request.
+   */
+  public static <T> ResponseEntity<T> callRestServiceOnce(RestClient restClient,
       URI uri, HttpMethod method, HttpEntity<?> requestEntity,
       Class<T> responseType, String clientExceptionMessage)
 	  throws LockssRestException {
 
     try {
-      // Make the call to the REST service and get the response.
-      ResponseEntity<T> response = restTemplate.exchange(uri, method, requestEntity, responseType);
+      // Make the call to the REST service and get the response.  4xx and 5xx
+      // responses throw RestClientResponseException.
+      ResponseEntity<T> response =
+          exchange(restClient, uri, method, requestEntity, responseType);
 
       // Get the response status.
       HttpStatusCode statusCode = response.getStatusCode();
@@ -245,9 +280,7 @@ public class RestUtil {
 
       log.trace("status = {}", status);
 
-      // Check whether the call status code indicated failure.
-      // Q: It's possible that this is never taken because 1xx and 3xx series of errors also cause
-      //  RestTemplate#exchange(...) to throw
+      // Check whether the call status code indicated failure (1xx or 3xx).
       if (!isSuccess(statusCode)) {
         // Yes: Report it back to the caller.
         LockssRestHttpException lrhe = new LockssRestHttpException(clientExceptionMessage);
@@ -262,21 +295,11 @@ public class RestUtil {
       // No: Return the received response.
       return response;
 
-    } catch (LockssResponseErrorHandler.WrappedLockssRestHttpException e) {
-      // Thrown by LockssResponseErrorHandler. This workaround is needed because RestTemplate#doExecute(...) catches
-      // IOException which is subclassed by LockssRestHttpException.
-
-      LockssRestHttpException lrhe = e.getLRHE();
-      lrhe.setClientErrorMessage(clientExceptionMessage);
-      throw lrhe;
-
     } catch (RestClientResponseException e) {
-      // Since this method takes a RestTemplate as an argument, we need to be prepared for the possibility that it
-      // was not configured with our LockssResponseErrorHandler. Handle default RestClientResponseException and its
-      // subclasses here.
-
+      // The REST service returned a 4xx or 5xx response.  Translate it,
+      // including the error details in the body sent by LOCKSS services.
       LockssRestHttpException lrhe =
-          LockssRestHttpException.fromRestClientResponseException(e, restTemplate.getMessageConverters());
+          LockssRestHttpException.fromRestClientResponseException(e);
       lrhe.setClientErrorMessage(clientExceptionMessage);
       throw lrhe;
 
@@ -288,29 +311,281 @@ public class RestUtil {
         cause = e;
       }
 
-      // Report the problem back to the caller.
-      LockssRestNetworkException lrne =
-          new LockssRestNetworkException("Client exception: " +
-              clientExceptionMessage + ": " + ExceptionUtils.getRootCauseMessage(cause), cause);
+      throw networkException(clientExceptionMessage, cause);
 
-      log.trace("lrne = {}", lrne);
+    } catch (RestClientException e) {
+      // RestClient reports an I/O error while reading the response body as
+      // a RestClientException with the IOException as its cause.
+      // RestTemplate reported some of these (e.g., a read timeout before the
+      // first byte of the body) as a ResourceAccessException, so treat
+      // network failures as such.  Other causes, such as an unparseable
+      // body, propagate as before.
+      Throwable cause = e.getCause();
 
-      throw lrne;
+      if (cause instanceof InterruptedIOException
+          || cause instanceof SocketException
+          || cause instanceof ConnectionClosedException) {
+        throw networkException(clientExceptionMessage, cause);
+      }
+
+      throw e;
     }
   }
 
-  /**
-   * Provides the REST template to be used to make the call to a REST service
-   * using the HttpComponentsClientHttpRequestFactory, default timeouts and not
-   * throwing exceptions.
-   *
-   * @return a RestTemplate with the REST template.
-   */
-  public static RestTemplate getRestTemplate() {
-    return getRestTemplate(0, 0);
+  private static LockssRestNetworkException networkException(
+      String clientExceptionMessage, Throwable cause) {
+    // Report the problem back to the caller.
+    LockssRestNetworkException lrne =
+        new LockssRestNetworkException("Client exception: " +
+            clientExceptionMessage + ": " + ExceptionUtils.getRootCauseMessage(cause), cause);
+
+    log.trace("lrne = {}", lrne);
+
+    return lrne;
   }
 
-  public static RestTemplate buildRestTemplate(long connectTimeout, long readTimeout) {
+  /**
+   * Performs a request with a {@link RestClient}, with the semantics of
+   * {@code RestTemplate#exchange(URI, HttpMethod, HttpEntity, Class)}: the
+   * entity's headers and body are sent, an Accept header is derived from the
+   * response type if the entity sets none, and the response is closed before
+   * returning.
+   *
+   * @param restClient    The RestClient to use.
+   * @param uri           The URI of the request.
+   * @param method        The HTTP method of the request.
+   * @param requestEntity The request headers and body. May be null.
+   * @param responseType  The type of the response body, or {@code Void.class}
+   *                      to ignore it.
+   * @return a {@code ResponseEntity<T>} with the response.
+   * @throws RestClientResponseException if the response status is 4xx or 5xx.
+   * @throws ResourceAccessException     if there is an I/O error.
+   * @throws RestClientException         if the response body cannot be read.
+   */
+  public static <T> ResponseEntity<T> exchange(RestClient restClient, URI uri,
+      HttpMethod method, HttpEntity<?> requestEntity, Class<T> responseType) {
+    return exchange(restClient, uri, method, requestEntity, responseType, true);
+  }
+
+  /**
+   * As {@link #exchange(RestClient, URI, HttpMethod, HttpEntity, Class)},
+   * with the URI given as a template that is expanded and encoded the way
+   * RestTemplate did.
+   */
+  public static <T> ResponseEntity<T> exchange(RestClient restClient,
+      String uriTemplate, HttpMethod method, HttpEntity<?> requestEntity,
+      Class<T> responseType, Object... uriVariables) {
+    return exchange(restClient, expandUri(uriTemplate, uriVariables), method,
+        requestEntity, responseType, true);
+  }
+
+  /**
+   * As {@link #exchange(RestClient, URI, HttpMethod, HttpEntity, Class)},
+   * except that 4xx and 5xx responses are returned instead of thrown, with the
+   * error body converted to {@code responseType}.  Intended for tests that
+   * check error statuses.
+   */
+  public static <T> ResponseEntity<T> exchangeForResponse(RestClient restClient,
+      URI uri, HttpMethod method, HttpEntity<?> requestEntity,
+      Class<T> responseType) {
+    return exchange(restClient, uri, method, requestEntity, responseType, false);
+  }
+
+  /**
+   * As {@link #exchangeForResponse(RestClient, URI, HttpMethod, HttpEntity,
+   * Class)}, with the URI given as a template that is expanded and encoded
+   * the way RestTemplate did.
+   */
+  public static <T> ResponseEntity<T> exchangeForResponse(RestClient restClient,
+      String uriTemplate, HttpMethod method, HttpEntity<?> requestEntity,
+      Class<T> responseType, Object... uriVariables) {
+    return exchange(restClient, expandUri(uriTemplate, uriVariables), method,
+        requestEntity, responseType, false);
+  }
+
+  private static <T> ResponseEntity<T> exchange(RestClient restClient, URI uri,
+      HttpMethod method, HttpEntity<?> requestEntity, Class<T> responseType,
+      boolean throwOnError) {
+    HttpHeaders entityHeaders =
+        requestEntity != null ? requestEntity.getHeaders() : HttpHeaders.EMPTY;
+    Object body = requestEntity != null ? requestEntity.getBody() : null;
+
+    RestClient.RequestBodySpec spec = restClient.method(method).uri(uri)
+        .headers(headers -> {
+          if (entityHeaders.getAccept().isEmpty()) {
+            List<MediaType> accept = getAcceptableMediaTypes(responseType);
+            if (!accept.isEmpty()) {
+              headers.setAccept(accept);
+            }
+          }
+          headers.putAll(entityHeaders);
+        });
+
+    if (body != null) {
+      if (requestEntity instanceof RequestEntity<?> re && re.getType() != null) {
+        spec.body(body, ParameterizedTypeReference.forType(re.getType()));
+      } else {
+        spec.body(body);
+      }
+    }
+
+    // Close the response here rather than in RestClient, which leaves it open
+    // when the body is an InputStreamResource
+    return spec.exchange((request, response) -> {
+      try (response) {
+        HttpStatusCode status = response.getStatusCode();
+
+        if (throwOnError && status.isError()) {
+          throw response.createException();
+        }
+
+        T responseBody = (responseType == null || responseType == Void.class) ?
+            null : response.bodyTo(responseType);
+
+        return new ResponseEntity<>(responseBody, response.getHeaders(), status);
+      }
+    }, false);
+  }
+
+  /**
+   * Expands and encodes URI templates the way RestTemplate did: each URI
+   * component, including each path segment, is encoded after expansion.
+   */
+  private static final DefaultUriBuilderFactory URI_FACTORY;
+
+  static {
+    URI_FACTORY = new DefaultUriBuilderFactory();
+    URI_FACTORY.setEncodingMode(DefaultUriBuilderFactory.EncodingMode.URI_COMPONENT);
+  }
+
+  /**
+   * Expands a URI template with positional variables and encodes the result
+   * the way RestTemplate did.
+   *
+   * @param uriTemplate  A String with the URI template.
+   * @param uriVariables The values of the template variables, in order.
+   * @return the expanded and encoded URI.
+   */
+  public static URI expandUri(String uriTemplate, Object... uriVariables) {
+    return URI_FACTORY.expand(uriTemplate, uriVariables);
+  }
+
+  /**
+   * Expands a URI template with named variables and encodes the result the
+   * way RestTemplate did.
+   *
+   * @param uriTemplate  A String with the URI template.
+   * @param uriVariables A Map with the values of the template variables.
+   * @return the expanded and encoded URI.
+   */
+  public static URI expandUri(String uriTemplate, Map<String, ?> uriVariables) {
+    return URI_FACTORY.expand(uriTemplate, uriVariables);
+  }
+
+  /**
+   * The message converters RestTemplate used to compute the Accept header:
+   * the defaults, plus the multipart converter that LOCKSS clients add.
+   */
+  private static final List<HttpMessageConverter<?>> ACCEPT_CONVERTERS;
+
+  /** The default client message converters. */
+  private static final List<HttpMessageConverter<?>> DEFAULT_CONVERTERS;
+
+  static {
+    List<HttpMessageConverter<?>> converters = new ArrayList<>();
+    HttpMessageConverters.forClient().registerDefaults().build()
+        .forEach(converters::add);
+    DEFAULT_CONVERTERS = Collections.unmodifiableList(new ArrayList<>(converters));
+    converters.add(new MultipartMessageHttpMessageConverter());
+    ACCEPT_CONVERTERS = Collections.unmodifiableList(converters);
+  }
+
+  /**
+   * Returns the media types that RestTemplate sent in the Accept header for a
+   * response type: those of the converters that can read it, most specific
+   * first.  RestClient sends no Accept header unless one is set.
+   */
+  static List<MediaType> getAcceptableMediaTypes(Class<?> responseType) {
+    if (responseType == null || responseType == Void.class) {
+      return Collections.emptyList();
+    }
+
+    List<MediaType> result = new ArrayList<>();
+
+    for (HttpMessageConverter<?> converter : ACCEPT_CONVERTERS) {
+      boolean canRead;
+
+      if (converter instanceof GenericHttpMessageConverter<?> generic) {
+        canRead = generic.canRead(responseType, null, null);
+      } else if (converter instanceof SmartHttpMessageConverter<?> smart) {
+        canRead = smart.canRead(ResolvableType.forClass(responseType), null);
+      } else {
+        canRead = converter.canRead(responseType, null);
+      }
+
+      if (canRead) {
+        for (MediaType mediaType : converter.getSupportedMediaTypes(responseType)) {
+          MediaType mt = mediaType.getCharset() != null ?
+              new MediaType(mediaType.getType(), mediaType.getSubtype()) : mediaType;
+
+          if (!result.contains(mt)) {
+            result.add(mt);
+          }
+        }
+      }
+    }
+
+    MimeTypeUtils.sortBySpecificity(result);
+    return result;
+  }
+
+  /**
+   * Provides the default client message converters, as used by a
+   * {@link RestClient} built with no converter configuration.  The list is
+   * unmodifiable.
+   */
+  public static List<HttpMessageConverter<?>> getDefaultMessageConverters() {
+    return DEFAULT_CONVERTERS;
+  }
+
+  /**
+   * Provides a REST client using the HttpComponentsClientHttpRequestFactory
+   * and default timeouts. Calls made through
+   * {@link #callRestService(RestClient, URI, HttpMethod, HttpEntity, Class, String)}
+   * throw {@link LockssRestHttpException} on 4xx and 5xx responses.
+   *
+   * @return a RestClient.
+   */
+  public static RestClient getRestClient() {
+    return getRestClient(0, 0);
+  }
+
+  /**
+   * Provides a REST client using the HttpComponentsClientHttpRequestFactory
+   * and the given timeouts.
+   *
+   * @param connectTimeout A long with the connection timeout in milliseconds.
+   * @param readTimeout    A long with the read timeout in milliseconds.
+   *
+   * @return a RestClient.
+   */
+  public static RestClient getRestClient(long connectTimeout, long readTimeout) {
+    RestClient restClient = getRestClientBuilder(connectTimeout, readTimeout).build();
+    log.debug2("restClient = {}", restClient);
+    return restClient;
+  }
+
+  /**
+   * Provides a builder for a REST client using the
+   * HttpComponentsClientHttpRequestFactory, the given timeouts and the
+   * default message converters.
+   *
+   * @param connectTimeout A long with the connection timeout in milliseconds.
+   * @param readTimeout    A long with the read timeout in milliseconds.
+   *
+   * @return a RestClient.Builder.
+   */
+  public static RestClient.Builder getRestClientBuilder(long connectTimeout, long readTimeout) {
     log.debug2("connectTimeout = {}", connectTimeout);
     log.debug2("readTimeout = {}", readTimeout);
 
@@ -322,59 +597,56 @@ public class RestUtil {
       log.warn("readTimeout < 1 sec: {}", readTimeout);
     }
 
-    LockssRestTemplateSettings settings =
-        LockssRestTemplateSettings.withTimeouts(connectTimeout, readTimeout);
+    LockssRestClientSettings settings =
+        LockssRestClientSettings.withTimeouts(connectTimeout, readTimeout);
 
-    return buildRestTemplate(settings);
-  }
-
-  public static RestTemplate buildRestTemplate(LockssRestTemplateSettings settings) {
-    RestTemplate restTemplate = new RestTemplate();
-    restTemplate.setRequestFactory(createConfiguredRequestFactory(settings));
-    // No-op error handler: return all responses without throwing, for test use
-    restTemplate.setErrorHandler(new DefaultResponseErrorHandler() {
-      @Override
-      public boolean hasError(ClientHttpResponse response) {
-        return false;
-      }
-    });
-    return restTemplate;
+    return getRestClientBuilder(settings);
   }
 
   /**
-   * Provides the REST template to be used to make the call to a REST service
-   * using the HttpComponentsClientHttpRequestFactory and not throwing
-   * exceptions.
+   * Provides a builder for a REST client using the
+   * HttpComponentsClientHttpRequestFactory configured from the settings, and
+   * the default message converters.  The large-response settings are not
+   * applied; see {@link #getRestClient(LockssRestClientSettings)}.
    *
-   * @param connectTimeout A long with the connection timeout in milliseconds.
-   * @param readTimeout    A long with the read timeout in milliseconds.
+   * @param settings The client settings.
    *
-   * @return a RestTemplate with the REST template.
+   * @return a RestClient.Builder.
    */
-  public static RestTemplate getRestTemplate(long connectTimeout, long readTimeout) {
-    // Q: Do we need to configure message converters? Error handlers?
-    RestTemplate restTemplate = buildRestTemplate(connectTimeout, readTimeout);
-    restTemplate.setErrorHandler(new LockssResponseErrorHandler(restTemplate.getMessageConverters()));
-    log.debug2("restTemplate = {}", restTemplate);
-    return restTemplate;
+  public static RestClient.Builder getRestClientBuilder(LockssRestClientSettings settings) {
+    // Register the default converters explicitly: in Spring 7.0, configuring
+    // converters on a builder (e.g., after mutate()) otherwise drops them
+    return RestClient.builder()
+        .requestFactory(createRequestFactory(settings))
+        .configureMessageConverters(HttpMessageConverters.ClientBuilder::registerDefaults);
   }
 
-  private static HttpComponentsClientHttpRequestFactory createConfiguredRequestFactory(LockssRestTemplateSettings settings) {
-    // Connect timeout is configured on the HttpClient's ConnectionConfig in createPoolingConnectionManager
-    return createRequestFactory(settings);
+  /**
+   * Applies a configurer to the list of message converters a builder will
+   * use, keeping the default converters.
+   *
+   * @param builder    The RestClient.Builder to configure.
+   * @param configurer The configurer of the converter list.
+   *
+   * @return the builder.
+   */
+  public static RestClient.Builder configureMessageConvertersList(
+      RestClient.Builder builder, Consumer<List<HttpMessageConverter<?>>> configurer) {
+    return builder.configureMessageConverters(converters ->
+        converters.registerDefaults().configureMessageConvertersList(configurer));
   }
 
-  private static HttpComponentsClientHttpRequestFactory createRequestFactory(LockssRestTemplateSettings settings) {
+  private static HttpComponentsClientHttpRequestFactory createRequestFactory(LockssRestClientSettings settings) {
     return new HttpComponentsClientHttpRequestFactory(createHttpClient(settings));
   }
 
-  private static HttpClient createHttpClient(LockssRestTemplateSettings settings) {
+  private static HttpClient createHttpClient(LockssRestClientSettings settings) {
     PoolingHttpClientConnectionManager connectionManager = createPoolingConnectionManager(settings);
     return HttpClientBuilder.create().useSystemProperties().setConnectionManager(connectionManager)
         .build();
   }
 
-  private static PoolingHttpClientConnectionManager createPoolingConnectionManager(LockssRestTemplateSettings settings) {
+  private static PoolingHttpClientConnectionManager createPoolingConnectionManager(LockssRestClientSettings settings) {
     PoolingHttpClientConnectionManagerBuilder connectionManagerBuilder =
         PoolingHttpClientConnectionManagerBuilder.create();
 
@@ -405,7 +677,7 @@ public class RestUtil {
     return connectionManager;
   }
 
-  public static class LockssRestTemplateSettingsBuilder {
+  public static class LockssRestClientSettingsBuilder {
     long connectTimeout;
     long readTimeout;
     int maxConnections;
@@ -414,48 +686,48 @@ public class RestUtil {
     File dfosTmpDir;
     SslBundle sslBundle;
 
-    public LockssRestTemplateSettings build() {
-      return new LockssRestTemplateSettings(connectTimeout, readTimeout, maxConnections, maxConnectionsPerRoute,
+    public LockssRestClientSettings build() {
+      return new LockssRestClientSettings(connectTimeout, readTimeout, maxConnections, maxConnectionsPerRoute,
           dfosSizeThreshold, dfosTmpDir, sslBundle);
     }
 
-    public LockssRestTemplateSettingsBuilder setConnectTimeout(long connectTimeout) {
+    public LockssRestClientSettingsBuilder setConnectTimeout(long connectTimeout) {
       this.connectTimeout = connectTimeout;
       return this;
     }
 
-    public LockssRestTemplateSettingsBuilder setReadTimeout(long readTimeout) {
+    public LockssRestClientSettingsBuilder setReadTimeout(long readTimeout) {
       this.readTimeout = readTimeout;
       return this;
     }
 
-    public LockssRestTemplateSettingsBuilder setMaxConnections(int maxConnections) {
+    public LockssRestClientSettingsBuilder setMaxConnections(int maxConnections) {
       this.maxConnections = maxConnections;
       return this;
     }
 
-    public LockssRestTemplateSettingsBuilder setMaxConnectionsPerRoute(int maxConnectionsPerRoute) {
+    public LockssRestClientSettingsBuilder setMaxConnectionsPerRoute(int maxConnectionsPerRoute) {
       this.maxConnectionsPerRoute = maxConnectionsPerRoute;
       return this;
     }
 
-    public LockssRestTemplateSettingsBuilder setDfosSizeThreshold(long dfosSizeThreshold) {
+    public LockssRestClientSettingsBuilder setDfosSizeThreshold(long dfosSizeThreshold) {
       this.dfosSizeThreshold = dfosSizeThreshold;
       return this;
     }
 
-    public LockssRestTemplateSettingsBuilder setDfosTmpDir(File dfosTmpDir) {
+    public LockssRestClientSettingsBuilder setDfosTmpDir(File dfosTmpDir) {
       this.dfosTmpDir = dfosTmpDir;
       return this;
     }
 
-    public LockssRestTemplateSettingsBuilder setSslBundle(SslBundle sslBundle) {
+    public LockssRestClientSettingsBuilder setSslBundle(SslBundle sslBundle) {
       this.sslBundle = sslBundle;
       return  this;
     }
   }
 
-  public record LockssRestTemplateSettings(
+  public record LockssRestClientSettings(
     long connectTimeout,
     long readTimeout,
     int maxConnections,
@@ -464,8 +736,8 @@ public class RestUtil {
     File dfosTmpDir,
     SslBundle sslBundle) {
 
-    public static LockssRestTemplateSettings withTimeouts(long connectTimeout, long readTimeout) {
-      return new LockssRestTemplateSettingsBuilder()
+    public static LockssRestClientSettings withTimeouts(long connectTimeout, long readTimeout) {
+      return new LockssRestClientSettingsBuilder()
           .setConnectTimeout(connectTimeout)
           .setReadTimeout(readTimeout)
           .setMaxConnections(DEFAULT_MAX_CONNECTIONS)
@@ -474,44 +746,66 @@ public class RestUtil {
     }
   }
 
-  public static RestTemplate getRestTemplate(long connectTimeout,
-                                             long readTimeout,
-                                             int sizeThreshold,
-                                             File tmpDir) {
+  /**
+   * Provides a REST client whose {@link InputStreamResource} responses are
+   * buffered in memory up to a size threshold, and in a temporary file
+   * beyond it, so that the connection is released before the body is read.
+   *
+   * @param connectTimeout A long with the connection timeout in milliseconds.
+   * @param readTimeout    A long with the read timeout in milliseconds.
+   * @param sizeThreshold  The size in bytes above which a response is written
+   *                       to a temporary file.
+   * @param tmpDir         The directory for temporary files, or null for the
+   *                       system temporary directory.
+   *
+   * @return a RestClient.
+   */
+  public static RestClient getRestClient(long connectTimeout,
+                                         long readTimeout,
+                                         int sizeThreshold,
+                                         File tmpDir) {
 
     log.debug2("connectTimeout = {}", connectTimeout);
     log.debug2("readTimeout = {}", readTimeout);
     log.debug2("sizeThreshold = {}", sizeThreshold);
     log.debug2("tmpDir = {}", tmpDir);
 
-    LockssRestTemplateSettings settings =
-        LockssRestTemplateSettings.withTimeouts(connectTimeout, readTimeout);
+    LockssRestClientSettings settings =
+        LockssRestClientSettings.withTimeouts(connectTimeout, readTimeout);
 
-    return getRestTemplate(settings, replaceHttpMessageConverter(new RestTemplate().getMessageConverters(),
-        ResourceHttpMessageConverter.class, getResourceHttpMessageConverter(sizeThreshold, tmpDir)));
+    return addLargeResourceConverter(getRestClientBuilder(settings),
+        sizeThreshold, tmpDir).build();
   }
 
-  public static RestTemplate getRestTemplate(LockssRestTemplateSettings settings) {
-    return getRestTemplate(settings, replaceHttpMessageConverter(
-        new RestTemplate().getMessageConverters(),
-        ResourceHttpMessageConverter.class,
-        getResourceHttpMessageConverter((int) settings.dfosSizeThreshold(), settings.dfosTmpDir())));
+  /**
+   * Provides a REST client configured from the settings, including the
+   * buffering of {@link InputStreamResource} responses described in
+   * {@link #getRestClient(long, long, int, File)}.
+   *
+   * @param settings The client settings.
+   *
+   * @return a RestClient.
+   */
+  public static RestClient getRestClient(LockssRestClientSettings settings) {
+    return addLargeResourceConverter(getRestClientBuilder(settings),
+        (int) settings.dfosSizeThreshold(), settings.dfosTmpDir()).build();
   }
 
-  public static RestTemplate getRestTemplate(LockssRestTemplateSettings settings,
-                                             List<HttpMessageConverter<?>> msgConverters) {
-    RestTemplate restTemplate = buildRestTemplate(settings);
-    restTemplate.setMessageConverters(msgConverters);
-    restTemplate.setErrorHandler(new LockssResponseErrorHandler(restTemplate.getMessageConverters()));
-    return restTemplate;
-  }
+  /**
+   * Replaces the builder's {@link ResourceHttpMessageConverter} with one that
+   * buffers {@link InputStreamResource} responses in a
+   * {@link DeferredTempFileOutputStream}.
+   */
+  private static RestClient.Builder addLargeResourceConverter(RestClient.Builder builder,
+                                                              int sizeThreshold,
+                                                              File tmpDir) {
+    HttpMessageConverter<?> resourceConverter =
+        getResourceHttpMessageConverter(sizeThreshold, tmpDir);
 
-  private static List<HttpMessageConverter<?>> replaceHttpMessageConverter(List<HttpMessageConverter<?>> msgConverters,
-                                                                           Class<? extends HttpMessageConverter> msgConverterClass,
-                                                                           HttpMessageConverter<?> msgConverter) {
-    return msgConverters.stream()
-        .map(converter -> converter.getClass() == msgConverterClass ? msgConverter : converter)
-        .toList();
+    return configureMessageConvertersList(builder, converters ->
+        converters.replaceAll(converter ->
+            converter.getClass() == ResourceHttpMessageConverter.class ?
+                resourceConverter : converter));
   }
 
   /**
@@ -554,49 +848,44 @@ public class RestUtil {
   }
 
   /**
-   * Add a MultipartMessageHttpMessageConverter to the RestTemplate.
+   * Add a MultipartMessageHttpMessageConverter to the RestClient.Builder.
    * Temp files will be stored in the System temp dir
-   * @param restTemplate The RestTemplate to which to add the converter
+   * @param builder The RestClient.Builder to which to add the converter
+   * @return the builder.
    */
-  public static RestTemplate addMultipartConverter(RestTemplate restTemplate) {
-    return addMultipartConverter(restTemplate, null);
+  public static RestClient.Builder addMultipartConverter(RestClient.Builder builder) {
+    return addMultipartConverter(builder, null);
   }
 
   /**
-   * Add a MultipartMessageHttpMessageConverter to the RestTemplate.
+   * Add a MultipartMessageHttpMessageConverter to the RestClient.Builder.
    * Temp files will be stored in the specified dir, else  the System
    * temp dir if null
-   * @param restTemplate The RestTemplate to which to add the converter
+   * @param builder The RestClient.Builder to which to add the converter
    * @param tmpDir The directory into which to store temp files.  If
    * null the System temp dir will be used
+   * @return the builder.
    */
-  public static RestTemplate addMultipartConverter(RestTemplate restTemplate,
-                                                   File tmpDir) {
-    // Get the current message converters.
-    List<HttpMessageConverter<?>> messageConverters =
-      restTemplate.getMessageConverters();
-    log.trace("messageConverters = {}", messageConverters);
-
-    // Add the multipart/form-data converter.
-    messageConverters.add(new MultipartMessageHttpMessageConverter(tmpDir));
-    log.trace("messageConverters = {}", messageConverters);
-    return restTemplate;
+  public static RestClient.Builder addMultipartConverter(RestClient.Builder builder,
+                                                         File tmpDir) {
+    // Add the multipart/form-data converter after the existing ones.
+    return configureMessageConvertersList(builder, converters -> {
+      converters.add(new MultipartMessageHttpMessageConverter(tmpDir));
+      log.trace("messageConverters = {}", converters);
+    });
   }
 
   /**
-   * Add a FormCnoverter to the RestTemplate.
-   * @param restTemplate The RestTemplate to which to add the converter
+   * Add a FormHttpMessageConverter to the RestClient.Builder.
+   * @param builder The RestClient.Builder to which to add the converter
+   * @return the builder.
    */
-  public static RestTemplate addFormConverter(RestTemplate restTemplate) {
-    // Get the current message converters.
-    List<HttpMessageConverter<?>> messageConverters =
-      restTemplate.getMessageConverters();
-    log.trace("messageConverters = {}", messageConverters);
-
-    // Add the form-data converter.
-    messageConverters.add(new FormHttpMessageConverter());
-    log.trace("messageConverters = {}", messageConverters);
-    return restTemplate;
+  public static RestClient.Builder addFormConverter(RestClient.Builder builder) {
+    // Add the form-data converter after the existing ones.
+    return configureMessageConvertersList(builder, converters -> {
+      converters.add(new FormHttpMessageConverter());
+      log.trace("messageConverters = {}", converters);
+    });
   }
 
   /**

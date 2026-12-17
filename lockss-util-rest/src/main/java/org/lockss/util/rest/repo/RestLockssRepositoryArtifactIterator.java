@@ -47,7 +47,7 @@ import org.lockss.util.rest.RestUtil;
 import org.lockss.util.rest.exception.*;
 import org.apache.commons.lang3.*;
 import org.springframework.http.*;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 /**
@@ -108,21 +108,21 @@ public class RestLockssRepositoryArtifactIterator
   /**
    * Constructor with default params size and no Authorization header.
    * 
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder initialized with the
    *                        REST endpoint IRU.  Query params will be added
    *                        as needed
    *                        builder.
    */
-  RestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+  RestLockssRepositoryArtifactIterator(RestClient restClient,
       UriComponentsBuilder builder) {
-    this(restTemplate, builder, null);
+    this(restClient, builder, null);
   }
 
   /**
    * Constructor with default params size and an Authorization header.
    * 
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder initialized with the
    *                        REST endpoint IRU.  Query params will be added
    *                        as needed
@@ -130,15 +130,15 @@ public class RestLockssRepositoryArtifactIterator
    * @param authHeaderValue A String with the Authorization header to be used
    *                        when calling the REST service.
    */
-  RestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+  RestLockssRepositoryArtifactIterator(RestClient restClient,
       UriComponentsBuilder builder, String authHeaderValue) {
-    this(restTemplate, builder, authHeaderValue, DEFAULT_PARAMS, Collections.emptyMap());
+    this(restClient, builder, authHeaderValue, DEFAULT_PARAMS, Collections.emptyMap());
   }
 
   /**
    * Constructor with default URI template variables.
    *
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder initialized with the
    *                        REST endpoint IRU.  Query params will be added
    *                        as needed
@@ -148,17 +148,17 @@ public class RestLockssRepositoryArtifactIterator
    * @param params          Parameters controlling queue length, page sizes,
    *                        timeouts
    */
-   RestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+   RestLockssRepositoryArtifactIterator(RestClient restClient,
                                        UriComponentsBuilder builder,
                                        String authHeaderValue,
                                        Params params) {
-    this(restTemplate, builder, authHeaderValue, params, Collections.emptyMap());
+    this(restClient, builder, authHeaderValue, params, Collections.emptyMap());
   }
 
   /**
    * Full constructor.
    *
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder initialized with the
    *                        REST endpoint IRU.  Query params will be added
    *                        as needed
@@ -172,15 +172,15 @@ public class RestLockssRepositoryArtifactIterator
    *                        encode query parameter values (e.g., literal '+').
    *                        May be null.
    */
-  RestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+  RestLockssRepositoryArtifactIterator(RestClient restClient,
                                        UriComponentsBuilder builder,
                                        String authHeaderValue,
                                        Params params,
                                        Map<String, String> uriVars) {
     // Validation.
-    if (restTemplate == null) {
+    if (restClient == null) {
       throw new IllegalArgumentException(
-	  "REST service template cannot be null");
+	  "REST client cannot be null");
     }
 
     if (builder == null) {
@@ -190,7 +190,7 @@ public class RestLockssRepositoryArtifactIterator
 
     // Initialization.
     tdata = new ThreadData(params);
-    tdata.restTemplate = restTemplate;
+    tdata.restClient = restClient;
     tdata.builder = builder;
     tdata.authHeaderValue = authHeaderValue;
     tdata.uriVars = (uriVars != null) ? new HashMap<>(uriVars) : new HashMap<>();
@@ -385,7 +385,7 @@ public class RestLockssRepositoryArtifactIterator
 
         log.trace("Req next page: {}", uri);
 
-        response = RestUtil.callRestService(tdata.restTemplate, uri, HttpMethod.GET,
+        response = RestUtil.callRestService(tdata.restClient, uri, HttpMethod.GET,
                                             httpEntity, String.class, "fillArtifactBuffer");
       } catch (LockssRestHttpException e) {
         if (e.getHttpStatus().equals(HttpStatus.NOT_FOUND)) {
@@ -478,8 +478,8 @@ public class RestLockssRepositoryArtifactIterator
     // Auth header
     String authHeaderValue = null;
 
-    // REST service template.
-    RestTemplate restTemplate;
+    // REST client.
+    RestClient restClient;
 
     // Iterator params
     LinkedList<Integer> pageSizes;

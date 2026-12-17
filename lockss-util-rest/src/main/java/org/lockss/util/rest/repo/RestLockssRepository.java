@@ -48,7 +48,6 @@ import org.lockss.util.jms.JmsConsumer;
 import org.lockss.util.jms.JmsFactory;
 import org.lockss.util.jms.JmsProducer;
 import org.lockss.util.jms.JmsUtil;
-import org.lockss.util.rest.LockssResponseErrorHandler;
 import org.lockss.util.rest.RestUtil;
 import org.lockss.util.rest.exception.LockssRestException;
 import org.lockss.util.rest.exception.LockssRestHttpException;
@@ -64,7 +63,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponents;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -107,7 +106,7 @@ public class RestLockssRepository implements LockssRepository {
   public static final String MULTIPART_ARTIFACT_PAYLOAD = "payload";
 
   private File clientTmpDir;
-  private RestTemplate restTemplate;
+  private RestClient restClient;
   private URL repositoryUrl;
 
   // The value of the Authorization header to be used when calling the REST
@@ -116,7 +115,7 @@ public class RestLockssRepository implements LockssRepository {
 
   /**
    * Constructor that takes a base URL to a remote LOCKSS Repository service,
-   * and uses an unmodified Spring REST template client.
+   * and uses a RestClient with default settings.
    *
    * @param repositoryUrl A {@code URL} containing the base URL of the remote
    *                      LOCKSS Repository service.
@@ -128,25 +127,25 @@ public class RestLockssRepository implements LockssRepository {
   @Deprecated
   public RestLockssRepository(URL repositoryUrl, String userName, String password) throws IOException {
     this(repositoryUrl,
-        RestUtil.getRestTemplate(0, 0, (int) (16 * FileUtils.ONE_MB), null),
+        RestUtil.getRestClient(0, 0, (int) (16 * FileUtils.ONE_MB), null),
         userName, password);
   }
 
   /**
    * Constructor that takes a base URL to a remote LOCKSS Repository service,
-   * and an instance of Spring's {@code RestTemplate}. Used for mainly for
+   * and an instance of Spring's {@code RestClient}. Used for mainly for
    * testing.
    *
    * @param repositoryUrl A {@code URL} containing the base URL of the remote
    *                      LOCKSS Repository service.
-   * @param restTemplate  Instance of {@code RestTemplate} to use internally for
+   * @param restClient  Instance of {@code RestClient} to use internally for
    *                      remote REST calls.
    * @param userName      A String with the name of the user used to access the
    *                      remote LOCKSS Repository service.
    * @param password      A String with the password of the user used to access
    *                      the remote LOCKSS Repository service.
    */
-  public RestLockssRepository(URL repositoryUrl, RestTemplate restTemplate, String userName, String password)
+  public RestLockssRepository(URL repositoryUrl, RestClient restClient, String userName, String password)
       throws IOException {
 
     // Set remote Repository service URL
@@ -159,25 +158,23 @@ public class RestLockssRepository implements LockssRepository {
 
     log.trace("authHeaderValue = {}", authHeaderValue);
 
-    setRestTemplate(restTemplate);
+    setRestClient(restClient);
 
     clientTmpDir = FileUtil.createTempDir("repo-client", null);
   }
 
-  /** Set the RestTemplate for use by RestLockssRepository.  This may
+  /** Set the RestClient for use by RestLockssRepository.  This may
    * be called after construction to change parameters such as
-   * timeouts.  A ResponseErrorHandler and a MultipartConverter will
-   * be added to the template.
-   * @param restTemplate  Instance of {@code RestTemplate} to use internally for
+   * timeouts.  A MultipartConverter will be added to a copy of the
+   * client, which {@link #getRestClient()} then returns.
+   * @param restClient  Instance of {@code RestClient} to use internally for
    *                      remote REST calls.
    */
-  public void setRestTemplate(RestTemplate restTemplate) {
-    // Install our custom ResponseErrorHandler in the RestTemplate
-    // used by this RestLockssRepository
-    restTemplate.setErrorHandler(new LockssResponseErrorHandler(restTemplate.getMessageConverters()));
-    // Add the multipart/form-data converter to the RestTemplate
-    RestUtil.addMultipartConverter(restTemplate, clientTmpDir);
-    this.restTemplate = restTemplate;
+  public void setRestClient(RestClient restClient) {
+    // Add the multipart/form-data converter to a copy of the RestClient.
+    // Error responses are translated by RestUtil.callRestService().
+    this.restClient =
+        RestUtil.addMultipartConverter(restClient.mutate(), clientTmpDir).build();
   }
 
   /**
@@ -306,7 +303,7 @@ public class RestLockssRepository implements LockssRepository {
     // Perform REST call: POST the multipart entity to the remote LOCKSS repository
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().toUri(),
               HttpMethod.POST,
               multipartEntity,
@@ -388,7 +385,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<Resource> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               RestUtil.getRestUri(archivesEndpoint, null, queryParams),
               HttpMethod.POST,
               new HttpEntity<>(parts, getInitializedHttpHeaders()),
@@ -459,7 +456,7 @@ public class RestLockssRepository implements LockssRepository {
 
       // Make the request to the REST service and get its response
       ResponseEntity<InputStreamResource> response = RestUtil.callRestService(
-          restTemplate,
+          restClient,
           endpoint,
           HttpMethod.GET,
           new HttpEntity<>(requestHeaders),
@@ -567,7 +564,7 @@ public class RestLockssRepository implements LockssRepository {
 
       // Make the request to the REST service and get its response
       ResponseEntity<Resource> response = RestUtil.callRestService(
-          restTemplate,
+          restClient,
           endpoint,
           HttpMethod.GET,
           new HttpEntity<>(requestHeaders),
@@ -665,7 +662,7 @@ public class RestLockssRepository implements LockssRepository {
 
       // Make the request to the REST service and get its response
       ResponseEntity<MultipartMessage> response = RestUtil.callRestService(
-          restTemplate,
+          restClient,
           artifactEndpoint,
           HttpMethod.GET,
           new HttpEntity<>(requestHeaders),
@@ -721,7 +718,7 @@ public class RestLockssRepository implements LockssRepository {
     // multipart boundary.
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().expand(uriVars).toUri(),
               HttpMethod.PUT,
               new HttpEntity<>(EMPTY_MULTIPART_MAP, headers),
@@ -777,7 +774,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<Void> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               artifactEndpoint(namespace, artifactUuid),
               HttpMethod.DELETE,
               new HttpEntity<>(null, headers),
@@ -839,7 +836,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().toUri(),
               HttpMethod.GET,
               new HttpEntity<>(null,
@@ -879,7 +876,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       return IteratorUtils.asIterable(
-          new RestLockssRepositoryAuidIterator(restTemplate, builder, authHeaderValue, uriVars));
+          new RestLockssRepositoryAuidIterator(restClient, builder, authHeaderValue, uriVars));
 
     } catch (LockssUncheckedIOException e) {
       // Re-throw wrapped checked IOException
@@ -894,7 +891,7 @@ public class RestLockssRepository implements LockssRepository {
    * @return An {@code Iterator<Artifact>} containing artifacts.
    */
   private Iterator<Artifact> getArtifactIterator(UriComponentsBuilder builder) throws IOException {
-    return new RestLockssRepositoryArtifactIterator(restTemplate, builder,
+    return new RestLockssRepositoryArtifactIterator(restClient, builder,
                                                     authHeaderValue,
                                                     artIterParams);
   }
@@ -910,7 +907,7 @@ public class RestLockssRepository implements LockssRepository {
    */
   private Iterator<Artifact> getArtifactIterator(UriComponentsBuilder builder,
                                                  Map<String, String> uriVars) throws IOException {
-    return new RestLockssRepositoryArtifactIterator(restTemplate, builder,
+    return new RestLockssRepositoryArtifactIterator(restClient, builder,
                                                     authHeaderValue,
                                                     artIterParams, uriVars);
   }
@@ -924,7 +921,7 @@ public class RestLockssRepository implements LockssRepository {
   private Iterator<Artifact> getArtifacts(URI endpoint) throws IOException {
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               endpoint,
               HttpMethod.GET,
               new HttpEntity<>(null,
@@ -1224,7 +1221,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().expand(uriVars).toUri(),
               HttpMethod.GET,
               new HttpEntity<>(null,
@@ -1321,7 +1318,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().expand(uriVars).toUri(),
               HttpMethod.GET,
               new HttpEntity<>(null,
@@ -1398,7 +1395,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               endpointUri,
               HttpMethod.POST,
               requestEntity,
@@ -1438,7 +1435,7 @@ public class RestLockssRepository implements LockssRepository {
     }
 
     ResponseEntity<String> response =
-        RestUtil.callRestService(restTemplate,
+        RestUtil.callRestService(restClient,
             builder.encode().build().expand(uriVars).toUri(),
             HttpMethod.GET,
             new HttpEntity<>(null,
@@ -1470,7 +1467,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().toUri(),
               HttpMethod.GET,
               new HttpEntity<>(null,
@@ -1500,7 +1497,7 @@ public class RestLockssRepository implements LockssRepository {
 
     try {
       ResponseEntity<String> response =
-          RestUtil.callRestService(restTemplate,
+          RestUtil.callRestService(restClient,
               builder.encode().build().toUri(),
               HttpMethod.GET,
               new HttpEntity<>(null,
@@ -1694,8 +1691,8 @@ public class RestLockssRepository implements LockssRepository {
     return artCache;
   }
 
-  public RestTemplate getRestTemplate() {
-    return restTemplate;
+  public RestClient getRestClient() {
+    return restClient;
   }
 
   public RestLockssRepository setUseMultipartEndpoint(boolean useMultipartEndpoint) {

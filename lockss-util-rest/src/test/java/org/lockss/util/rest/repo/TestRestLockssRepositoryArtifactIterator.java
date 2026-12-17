@@ -44,7 +44,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.*;
 import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.client.response.MockRestResponseCreators;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
@@ -60,15 +60,16 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
   private final static String BASEURL = "http://localhost:24610";
   private final static String NS1 = "ns1";
   private final static String AUID1 = "auId";
-  private RestTemplate restTemplate;
+  private RestClient restClient;
   private MockRestServiceServer mockServer;
   private String endpoint;
   private UriComponentsBuilder builder;
 
   @BeforeEach
   public void setupMock() {
-    restTemplate = RestUtil.getRestTemplate();
-    mockServer = MockRestServiceServer.createServer(restTemplate);
+    RestClient.Builder restClientBuilder = RestUtil.getRestClientBuilder(0, 0);
+    mockServer = MockRestServiceServer.bindTo(restClientBuilder).build();
+    restClient = restClientBuilder.build();
     endpoint = String.format("%s/aus/%s/artifacts", BASEURL, AUID1);
     builder = UriComponentsBuilder.fromUriString(endpoint)
         .queryParam("namespace", NS1);
@@ -159,7 +160,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
 	MediaType.APPLICATION_JSON));
 
     RestLockssRepositoryArtifactIterator repoIterator =
-	new RestLockssRepositoryArtifactIterator(restTemplate, builder);
+	new RestLockssRepositoryArtifactIterator(restClient, builder);
     assertFalse(repoIterator.hasNext());
     mockServer.verify();
     assertThrows(NoSuchElementException.class, () -> {repoIterator.next();});
@@ -172,7 +173,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
       .andRespond(withStatus(HttpStatus.BAD_REQUEST));
 
     RestLockssRepositoryArtifactIterator repoIterator =
-	new RestLockssRepositoryArtifactIterator(restTemplate, builder);
+	new RestLockssRepositoryArtifactIterator(restClient, builder);
     assertThrowsMatch(RuntimeException.class, "400", 
                       () -> {repoIterator.hasNext();});
     mockServer.verify();
@@ -186,7 +187,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
       .andRespond(withStatus(HttpStatus.NOT_FOUND));
 
     RestLockssRepositoryArtifactIterator repoIterator =
-	new RestLockssRepositoryArtifactIterator(restTemplate, builder);
+	new RestLockssRepositoryArtifactIterator(restClient, builder);
     assertFalse(repoIterator.hasNext());
     mockServer.verify();
     assertThrows(NoSuchElementException.class, () -> {repoIterator.next();});
@@ -197,7 +198,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
     mockNPages(-3);
 
     RestLockssRepositoryArtifactIterator repoIterator =
-	new RestLockssRepositoryArtifactIterator(restTemplate, builder);
+	new RestLockssRepositoryArtifactIterator(restClient, builder);
 
     assertTrue(repoIterator.hasNext());
     Artifact artifact = repoIterator.next();
@@ -221,7 +222,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
     mockNPages(2, 2);
 
     RestLockssRepositoryArtifactIterator repoIterator =
-      new RestLockssRepositoryArtifactIterator(restTemplate, builder, null,
+      new RestLockssRepositoryArtifactIterator(restClient, builder, null,
                                                new Params().setPageSize(2));
 
     assertTrue(repoIterator.hasNext());
@@ -256,7 +257,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
     int total = 2 + 7 + 20 + 20 + 20;
 
     RestLockssRepositoryArtifactIterator repoIterator =
-      new RestLockssRepositoryArtifactIterator(restTemplate, builder, null,
+      new RestLockssRepositoryArtifactIterator(restClient, builder, null,
                                                new Params()
                                                .setPageSizes(ListUtil.list(2, 7, 20)));
 
@@ -280,7 +281,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
     mockNPages(2, 7, 20);
 
     MyRestLockssRepositoryArtifactIterator repoIterator =
-      new MyRestLockssRepositoryArtifactIterator(restTemplate, builder, null,
+      new MyRestLockssRepositoryArtifactIterator(restClient, builder, null,
                                                new RestLockssRepositoryArtifactIterator.Params()
                                                  .setQueueLen(5)
                                                  .setQueueGetTimeout(getTime)
@@ -310,7 +311,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
     mockNPages(0);
 
     MyRestLockssRepositoryArtifactIterator repoIterator =
-      new MyRestLockssRepositoryArtifactIterator(restTemplate, builder, null);
+      new MyRestLockssRepositoryArtifactIterator(restClient, builder, null);
 
     RestLockssRepositoryArtifactIterator.ThreadData td = repoIterator.getTD();
     assertNull(td.pageSizes);
@@ -334,7 +335,7 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
     mockNPages(2, 2, 2, 2, 2, 2);
 
     MyRestLockssRepositoryArtifactIterator iter =
-      new MyRestLockssRepositoryArtifactIterator(restTemplate, builder, null,
+      new MyRestLockssRepositoryArtifactIterator(restClient, builder, null,
                                                  new Params().setPageSize(2));
 
     assertTrue(iter.hasNext());
@@ -361,22 +362,22 @@ public class TestRestLockssRepositoryArtifactIterator extends LockssTestCase5 {
   static class MyRestLockssRepositoryArtifactIterator
     extends RestLockssRepositoryArtifactIterator {
 
-    MyRestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+    MyRestLockssRepositoryArtifactIterator(RestClient restClient,
                                            UriComponentsBuilder builder) {
-      super(restTemplate, builder);
+      super(restClient, builder);
     }
 
-    MyRestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+    MyRestLockssRepositoryArtifactIterator(RestClient restClient,
                                            UriComponentsBuilder builder,
                                            String authHeaderValue) {
-      super(restTemplate, builder, authHeaderValue);
+      super(restClient, builder, authHeaderValue);
     }
 
-    MyRestLockssRepositoryArtifactIterator(RestTemplate restTemplate,
+    MyRestLockssRepositoryArtifactIterator(RestClient restClient,
                                            UriComponentsBuilder builder,
                                            String authHeaderValue,
                                            Params params) {
-      super(restTemplate, builder, authHeaderValue, params);
+      super(restClient, builder, authHeaderValue, params);
     }
 
     ThreadData getTD() {

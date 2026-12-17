@@ -29,6 +29,7 @@ package org.lockss.util.rest.exception;
 
 import org.lockss.log.L4JLogger;
 import org.lockss.util.rest.RestResponseErrorBody;
+import org.lockss.util.rest.RestUtil;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpStatus;
@@ -77,7 +78,7 @@ public class LockssRestHttpException extends LockssRestException {
   private ServerErrorType serverErrorType = ServerErrorType.NONE;
 
   /**
-   * Client error message from RestTemplate call.
+   * Client error message from the REST call.
    */
   private String clientErrorMessage;
 
@@ -244,6 +245,17 @@ public class LockssRestHttpException extends LockssRestException {
    */
   public void setServerErrorType(ServerErrorType serverErrorType) {
     this.serverErrorType = serverErrorType;
+  }
+
+  /**
+   * Transforms a {@link RestClientResponseException} to a new {@link LockssRestHttpException}, reading the error
+   * response body with the default client {@link HttpMessageConverter}s.
+   *
+   * @param e1 The {@link RestClientResponseException} to transform.
+   * @return A {@link LockssRestHttpException} representing the {@link RestClientResponseException}.
+   */
+  public static LockssRestHttpException fromRestClientResponseException(RestClientResponseException e1) {
+    return fromRestClientResponseException(e1, RestUtil.getDefaultMessageConverters());
   }
 
   /**

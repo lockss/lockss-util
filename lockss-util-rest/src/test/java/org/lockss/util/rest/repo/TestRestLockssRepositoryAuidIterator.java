@@ -37,7 +37,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.test.web.client.response.MockRestResponseCreators;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.NoSuchElementException;
@@ -50,7 +50,7 @@ import java.util.NoSuchElementException;
 public class TestRestLockssRepositoryAuidIterator extends LockssTestCase5 {
   private final static String BASEURL = "http://localhost:24610";
   private final static String NS1 = "ns1";
-  private RestTemplate restTemplate;
+  private RestClient restClient;
   private MockRestServiceServer mockServer;
   private String endpoint;
   private UriComponentsBuilder builder;
@@ -61,8 +61,9 @@ public class TestRestLockssRepositoryAuidIterator extends LockssTestCase5 {
    */
   @BeforeEach
   public void makeRepoIterator() {
-    restTemplate = RestUtil.getRestTemplate();
-    mockServer = MockRestServiceServer.createServer(restTemplate);
+    RestClient.Builder restClientBuilder = RestUtil.getRestClientBuilder(0, 0);
+    mockServer = MockRestServiceServer.bindTo(restClientBuilder).build();
+    restClient = restClientBuilder.build();
     endpoint = String.format("%s/aus", BASEURL, NS1);
     builder = UriComponentsBuilder.fromUriString(endpoint)
         .queryParam("namespace", NS1);
@@ -81,7 +82,7 @@ public class TestRestLockssRepositoryAuidIterator extends LockssTestCase5 {
     .andRespond(MockRestResponseCreators.withSuccess("{\"auids\":[],\"pageInfo\":{}}",
 	MediaType.APPLICATION_JSON));
 
-    repoIterator = new RestLockssRepositoryAuidIterator(restTemplate, builder);
+    repoIterator = new RestLockssRepositoryAuidIterator(restClient, builder);
     mockServer.verify();
 
     assertFalse(repoIterator.hasNext());
@@ -101,7 +102,7 @@ public class TestRestLockssRepositoryAuidIterator extends LockssTestCase5 {
 	"{\"auids\":[\"auid1\",\"auid2\",\"auid3\"],\"pageInfo\":{}}",
 	MediaType.APPLICATION_JSON));
 
-    repoIterator = new RestLockssRepositoryAuidIterator(restTemplate, builder);
+    repoIterator = new RestLockssRepositoryAuidIterator(restClient, builder);
     mockServer.verify();
 
     assertTrue(repoIterator.hasNext());
@@ -139,7 +140,7 @@ public class TestRestLockssRepositoryAuidIterator extends LockssTestCase5 {
 	MediaType.APPLICATION_JSON));
 
     repoIterator =
-	new RestLockssRepositoryAuidIterator(restTemplate, builder, 2);
+	new RestLockssRepositoryAuidIterator(restClient, builder, 2);
 
     assertTrue(repoIterator.hasNext());
     assertEquals("auid1", repoIterator.next());

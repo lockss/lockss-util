@@ -40,7 +40,7 @@ import org.lockss.util.rest.exception.LockssRestException;
 import org.lockss.util.rest.exception.LockssRestHttpException;
 import org.lockss.util.rest.repo.model.AuidPageInfo;
 import org.springframework.http.*;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
@@ -59,8 +59,8 @@ import java.util.NoSuchElementException;
 public class RestLockssRepositoryAuidIterator implements Iterator<String> {
   private final static L4JLogger log = L4JLogger.getLogger();
 
-  // The REST service template.
-  private final RestTemplate restTemplate;
+  // The REST client.
+  private final RestClient restClient;
 
   // The REST service URI builder.
   private final UriComponentsBuilder builder;
@@ -85,47 +85,47 @@ public class RestLockssRepositoryAuidIterator implements Iterator<String> {
   /**
    * Constructor with default batch size and no Authorization header.
    * 
-   * @param restTemplate A RestTemplate with the REST service template.
+   * @param restClient The RestClient to use for requests.
    * @param builder      An UriComponentsBuilder with the REST service URI
    *                     builder.
    */
-  public RestLockssRepositoryAuidIterator(RestTemplate restTemplate,
+  public RestLockssRepositoryAuidIterator(RestClient restClient,
       UriComponentsBuilder builder) {
-    this(restTemplate, builder, null, (Integer) null);
+    this(restClient, builder, null, (Integer) null);
   }
 
   /**
    * Constructor with default batch size.
    * 
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder with the REST service URI
    *                        builder.
    * @param authHeaderValue A String with the Authorization header to be used
    *                        when calling the REST service.
    */
-  public RestLockssRepositoryAuidIterator(RestTemplate restTemplate,
+  public RestLockssRepositoryAuidIterator(RestClient restClient,
       UriComponentsBuilder builder, String authHeaderValue) {
-    this(restTemplate, builder, authHeaderValue, (Integer) null);
+    this(restClient, builder, authHeaderValue, (Integer) null);
   }
 
   /**
    * Constructor with Authorization header and URI template variables.
    *
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder with the REST service URI
    *                        builder.
    * @param authHeaderValue A String with the Authorization header to be used
    *                        when calling the REST service.
    * @param uriVars         A Map of URI template variable names to values.
    */
-  public RestLockssRepositoryAuidIterator(RestTemplate restTemplate,
+  public RestLockssRepositoryAuidIterator(RestClient restClient,
       UriComponentsBuilder builder, String authHeaderValue,
       Map<String, String> uriVars) {
 
     // Validation.
-    if (restTemplate == null) {
+    if (restClient == null) {
       throw new IllegalArgumentException(
-	  "REST service template cannot be null");
+	  "REST client cannot be null");
     }
 
     if (builder == null) {
@@ -134,7 +134,7 @@ public class RestLockssRepositoryAuidIterator implements Iterator<String> {
     }
 
     // Initialization.
-    this.restTemplate = restTemplate;
+    this.restClient = restClient;
     this.builder = builder;
     this.authHeaderValue = authHeaderValue;
 
@@ -148,21 +148,21 @@ public class RestLockssRepositoryAuidIterator implements Iterator<String> {
   /**
    * Constructor with no Authorization header.
    * 
-   * @param restTemplate A RestTemplate with the REST service template.
+   * @param restClient The RestClient to use for requests.
    * @param builder      An UriComponentsBuilder with the REST service URI
    *                     builder.
    * @param limit        An Integer with the number of auids to request on each
    *                     REST service request.
    */
-  public RestLockssRepositoryAuidIterator(RestTemplate restTemplate,
+  public RestLockssRepositoryAuidIterator(RestClient restClient,
       UriComponentsBuilder builder, Integer limit) {
-    this(restTemplate, builder, null, limit);
+    this(restClient, builder, null, limit);
   }
 
   /**
    * Full constructor.
    * 
-   * @param restTemplate    A RestTemplate with the REST service template.
+   * @param restClient    The RestClient to use for requests.
    * @param builder         An UriComponentsBuilder with the REST service URI
    *                        builder.
    * @param authHeaderValue A String with the Authorization header to be used
@@ -170,13 +170,13 @@ public class RestLockssRepositoryAuidIterator implements Iterator<String> {
    * @param limit           An Integer with the number of auids to request on
    *                        each REST service request.
    */
-  public RestLockssRepositoryAuidIterator(RestTemplate restTemplate,
+  public RestLockssRepositoryAuidIterator(RestClient restClient,
       UriComponentsBuilder builder, String authHeaderValue, Integer limit) {
 
     // Validation.
-    if (restTemplate == null) {
+    if (restClient == null) {
       throw new IllegalArgumentException(
-	  "REST service template cannot be null");
+	  "REST client cannot be null");
     }
 
     if (builder == null) {
@@ -189,7 +189,7 @@ public class RestLockssRepositoryAuidIterator implements Iterator<String> {
     }
 
     // Initialization.
-    this.restTemplate = restTemplate;
+    this.restClient = restClient;
 
     if (limit != null) {
       builder = builder.replaceQueryParam("limit", limit);
@@ -290,7 +290,7 @@ public class RestLockssRepositoryAuidIterator implements Iterator<String> {
 
     try {
       // Make the request and get the response.
-      response = RestUtil.callRestService(restTemplate, uri, HttpMethod.GET,
+      response = RestUtil.callRestService(restClient, uri, HttpMethod.GET,
           httpEntity, String.class, "fillAuidBuffer");
     } catch (LockssRestHttpException e) {
       if (e.getHttpStatus().equals(HttpStatus.NOT_FOUND)) {

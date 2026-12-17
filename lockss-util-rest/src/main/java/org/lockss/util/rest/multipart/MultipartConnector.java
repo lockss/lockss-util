@@ -36,14 +36,12 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.util.MultiValueMap;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import javax.mail.MessagingException;
 import java.io.IOException;
 import java.net.URI;
-import java.util.List;
 
 /**
  * Utility to simplify calling a REST service that operates on HTTP Multipart
@@ -57,7 +55,7 @@ public class MultipartConnector {
   private URI uri;
   private HttpHeaders requestHeaders;
   private MultiValueMap<String, Object> parts;
-  private RestTemplate restTemplate;
+  private RestClient restClient;
 
   /**
    * Constructor for GET operations.
@@ -122,9 +120,9 @@ public class MultipartConnector {
     log.debug2("readTimeout = {}", readTimeout);
 
     // Initialize the request to the REST service.
-    RestTemplate restTemplate =
-        this.restTemplate == null ?
-            createRestTemplate(connectTimeout, readTimeout) : this.restTemplate;
+    RestClient restClient =
+        this.restClient == null ?
+            createRestClient(connectTimeout, readTimeout) : this.restClient;
 
     log.trace("requestHeaders = {}", requestHeaders.toSingleValueMap());
     log.trace("Making GET request to '{}'...", uri);
@@ -132,7 +130,7 @@ public class MultipartConnector {
     try {
       // Make the request to the REST service and get its response.
       ResponseEntity<MultipartMessage> response =
-	  RestUtil.callRestService(restTemplate, uri, HttpMethod.GET,
+	  RestUtil.callRestService(restClient, uri, HttpMethod.GET,
 	      new HttpEntity<>(null, requestHeaders), MultipartMessage.class,
 	      "Cannot get MultipartMessage object");
       log.trace("response = {}", response);
@@ -153,33 +151,23 @@ public class MultipartConnector {
   }
 
   /**
-   * Creates the REST template for the request.
+   * Creates the RestClient for the request.
    *
    * @param connectTimeout
    *          A long with the connection timeout in ms.
    * @param readTimeout
    *          A long with the read timeout in ms.
-   * @return a RestTemplate with the REST template for the request.
+   * @return a RestClient for the request.
    */
-  private RestTemplate createRestTemplate(long connectTimeout,
+  private RestClient createRestClient(long connectTimeout,
       long readTimeout) {
     log.debug2("connectTimeout = {}", connectTimeout);
     log.debug2("readTimeout = {}", readTimeout);
 
-    // Initialize the request to the REST service.
-    RestTemplate restTemplate =
-	RestUtil.getRestTemplate(connectTimeout, readTimeout);
-
-    // Get the current message converters.
-    List<HttpMessageConverter<?>> messageConverters =
-	restTemplate.getMessageConverters();
-    log.trace("messageConverters = {}", messageConverters);
-
-    // Add the multipart/form-data converter.
-    messageConverters.add(new MultipartMessageHttpMessageConverter());
-    log.trace("messageConverters = {}", messageConverters);
-
-    return restTemplate;
+    // Initialize the request to the REST service, adding the
+    // multipart/form-data converter.
+    return RestUtil.addMultipartConverter(
+        RestUtil.getRestClientBuilder(connectTimeout, readTimeout)).build();
   }
 
   /**
@@ -206,16 +194,16 @@ public class MultipartConnector {
     log.debug2("readTimeout = {}", readTimeout);
 
     // Initialize the request to the REST service.
-    RestTemplate restTemplate =
-        this.restTemplate == null ?
-            createRestTemplate(connectTimeout, readTimeout) : this.restTemplate;
+    RestClient restClient =
+        this.restClient == null ?
+            createRestClient(connectTimeout, readTimeout) : this.restClient;
 
     log.trace("requestHeaders = {}", requestHeaders.toSingleValueMap());
     log.trace("Making PUT request to '{}'...", uri);
 
     try {
       // Make the request to the REST service and get its response.
-      ResponseEntity<?> response = RestUtil.callRestService(restTemplate, uri,
+      ResponseEntity<?> response = RestUtil.callRestService(restClient, uri,
 	  HttpMethod.PUT,
 	  new HttpEntity<MultiValueMap<String, Object>>(parts, requestHeaders),
 	  Void.class, "Cannot update MultipartMessage object");
@@ -253,7 +241,7 @@ public class MultipartConnector {
   /**
    * Performs a request that results in a multi-part response.
    *
-   * @param restTemplate The {@link RestTemplate} client to use for REST calls.
+   * @param restClient The {@link RestClient} client to use for REST calls.
    * @param method
    *          An HttpMethod with the method of the request to the REST service.
    * @param body
@@ -264,9 +252,9 @@ public class MultipartConnector {
    * @throws MessagingException
    *           if there are other problems.
    */
-  public <T> MultipartResponse request(RestTemplate restTemplate, HttpMethod method, T body)
+  public <T> MultipartResponse request(RestClient restClient, HttpMethod method, T body)
       throws IOException, MessagingException {
-    return request(restTemplate, method, body, DEFAULT_TIMEOUT, DEFAULT_TIMEOUT);
+    return request(restClient, method, body, DEFAULT_TIMEOUT, DEFAULT_TIMEOUT);
   }
 
   /**
@@ -291,17 +279,17 @@ public class MultipartConnector {
       throws IOException, MessagingException {
 
     // Initialize the request to the REST service.
-    RestTemplate restTemplate =
-        this.restTemplate == null ?
-            createRestTemplate(connectTimeout, readTimeout) : this.restTemplate;
+    RestClient restClient =
+        this.restClient == null ?
+            createRestClient(connectTimeout, readTimeout) : this.restClient;
 
-    return request(restTemplate, httpMethod, body, connectTimeout, readTimeout);
+    return request(restClient, httpMethod, body, connectTimeout, readTimeout);
   }
 
   /**
    * Performs a request that results in a multi-part response.
    *
-   * @param restTemplate The {@link RestTemplate} client to use for REST calls.
+   * @param restClient The {@link RestClient} client to use for REST calls.
    * @param httpMethod
    *          An HttpMethod with the method of the request to the REST service.
    * @param body
@@ -316,7 +304,7 @@ public class MultipartConnector {
    * @throws MessagingException
    *           if there are other problems.
    */
-  public <T> MultipartResponse request(RestTemplate restTemplate, HttpMethod httpMethod, T body,
+  public <T> MultipartResponse request(RestClient restClient, HttpMethod httpMethod, T body,
                                        long connectTimeout, long readTimeout)
 	  throws IOException, MessagingException {
     log.debug2("httpMethod = {}", httpMethod);
@@ -330,7 +318,7 @@ public class MultipartConnector {
     try {
       // Make the request to the REST service and get its response.
       ResponseEntity<MultipartMessage> response =
-	  RestUtil.callRestService(restTemplate, uri, httpMethod,
+	  RestUtil.callRestService(restClient, uri, httpMethod,
 	      new HttpEntity<>(body, requestHeaders), MultipartMessage.class,
 	      "Cannot get MultipartMessage object");
       log.trace("response = {}", response);
@@ -350,12 +338,12 @@ public class MultipartConnector {
     }
   }
 
-  public MultipartConnector setRestTemplate(RestTemplate restTemplate) {
-    this.restTemplate = restTemplate;
+  public MultipartConnector setRestClient(RestClient restClient) {
+    this.restClient = restClient;
     return this;
   }
 
-  public RestTemplate getRestTemplate() {
-    return restTemplate;
+  public RestClient getRestClient() {
+    return restClient;
   }
 }

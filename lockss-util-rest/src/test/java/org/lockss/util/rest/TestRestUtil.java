@@ -36,12 +36,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.lockss.log.L4JLogger;
 import org.lockss.util.ListUtil;
 import org.lockss.util.MapUtil;
-import org.lockss.util.rest.RestUtil.LockssRestTemplateSettings;
-import org.lockss.util.rest.RestUtil.LockssRestTemplateSettingsBuilder;
+import org.lockss.util.rest.RestUtil.LockssRestClientSettings;
+import org.lockss.util.rest.RestUtil.LockssRestClientSettingsBuilder;
 import org.lockss.util.rest.exception.LockssRestException;
 import org.lockss.util.rest.exception.LockssRestHttpException;
 import org.lockss.util.rest.multipart.MultipartMessage;
-import org.lockss.util.rest.multipart.MultipartMessageHttpMessageConverter;
 import org.lockss.util.rest.multipart.MultipartResponse;
 import org.lockss.util.test.LockssTestCase5;
 import org.lockss.util.time.TimeBase;
@@ -51,9 +50,23 @@ import org.mockserver.junit.jupiter.MockServerExtension;
 import org.mockserver.model.Header;
 import org.springframework.http.*;
 import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import org.apache.hc.core5.http.ConnectionClosedException;
+import org.lockss.util.rest.exception.LockssRestNetworkException;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClientException;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.stream.Collectors;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -67,6 +80,10 @@ import java.util.concurrent.TimeUnit;
 import static org.mockserver.model.HttpError.error;
 import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
  * Test class for org.lockss.util.rest.RestUtil.
@@ -257,11 +274,11 @@ public class TestRestUtil extends LockssTestCase5 {
 	       .withBody(multipartBody));
 
 
-    RestTemplate template = RestUtil.getRestTemplate();
-    template.getMessageConverters().add(new MultipartMessageHttpMessageConverter());
+    RestClient restClient =
+        RestUtil.addMultipartConverter(RestUtil.getRestClientBuilder(0, 0)).build();
 
     ResponseEntity<MultipartMessage> resp =
-      doCallRestService(template,
+      doCallRestService(restClient,
 			"http://localhost:" + port + "/foo", "bar",
 			null, MultipartMessage.class);
 
@@ -399,11 +416,11 @@ public class TestRestUtil extends LockssTestCase5 {
 
   @Test
   public void testConnectionTimeout() throws Exception {
-    RestTemplate template = RestUtil.getRestTemplate(1, 1000);
+    RestClient restClient = RestUtil.getRestClient(1, 1000);
 
     try {
       ResponseEntity<String> resp =
-          template.exchange("http://10.255.255.1/foo", HttpMethod.GET, null, String.class);
+          RestUtil.exchange(restClient, "http://10.255.255.1/foo", HttpMethod.GET, null, String.class);
       fail("Should have thrown, but returned: " + resp);
     } catch (ResourceAccessException e) {
       assertMatchesRE(".*Connect to .* timed out", e.getMessage());
@@ -422,12 +439,12 @@ public class TestRestUtil extends LockssTestCase5 {
             .withHeaders(new Header("Content-Type", "text/plain"))
             .withBody("Hello"));
 
-    RestTemplate template = RestUtil.getRestTemplate(1000, 1000);
+    RestClient restClient = RestUtil.getRestClient(1000, 1000);
 
     long startMs = TimeBase.nowMs();
     try {
       ResponseEntity<String> resp =
-          template.exchange("http://localhost:" + port + "/foo", HttpMethod.GET, null, String.class);
+          RestUtil.exchange(restClient, "http://localhost:" + port + "/foo", HttpMethod.GET, null, String.class);
       fail("Should have thrown, but returned: " + resp);
     } catch (ResourceAccessException e) {
       if (TimeBase.msSince(startMs) < 1000) {
@@ -435,6 +452,242 @@ public class TestRestUtil extends LockssTestCase5 {
              TimeBase.msSince(startMs) + " ms");
       }
       assertMatchesRE(".*Read timed out", e.getMessage());
+    }
+  }
+
+  /**
+   * Starts a one-shot HTTP server that sends the response headers and the
+   * start of a body shorter than its Content-Length, then either stalls or
+   * closes the connection.
+   *
+   * @param stall true to stall after the partial body, false to close the
+   *              connection.
+   * @return the URI of the server.
+   */
+  private URI startTruncatingServer(boolean stall) throws IOException {
+    ServerSocket server = new ServerSocket(0);
+    Thread thread = new Thread(() -> {
+      try (server; Socket socket = server.accept()) {
+        // Read the request headers
+        InputStream in = socket.getInputStream();
+        int matched = 0;
+        byte[] end = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+        while (matched < end.length) {
+          int b = in.read();
+          if (b < 0) return;
+          matched = (b == end[matched]) ? matched + 1 : (b == end[0] ? 1 : 0);
+        }
+
+        OutputStream out = socket.getOutputStream();
+        out.write(("HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/plain\r\n" +
+            "Content-Length: 1000\r\n\r\n" +
+            "partial body").getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+
+        if (stall) {
+          Thread.sleep(10000);
+        }
+      } catch (IOException | InterruptedException e) {
+        // The client gave up, or the test ended
+      }
+    });
+    thread.setDaemon(true);
+    thread.start();
+    return URI.create("http://localhost:" + server.getLocalPort() + "/foo");
+  }
+
+  /**
+   * Tests that network errors while the response body is being read are
+   * reported as LockssRestNetworkException, as RestTemplate reported them as
+   * ResourceAccessException, and that other body errors are not.
+   */
+  @Test
+  public void testNetworkErrorsReadingBody() throws Exception {
+    RestClient restClient = RestUtil.getRestClient(1000, 1000);
+
+    // A read timeout after the headers and part of the body
+    URI uri = startTruncatingServer(true);
+    long startMs = TimeBase.nowMs();
+    try {
+      RestUtil.callRestServiceOnce(restClient, uri, HttpMethod.GET, null,
+          String.class, "Stalled body");
+      fail("Should have thrown LockssRestNetworkException");
+    } catch (LockssRestNetworkException e) {
+      assertTrue(TimeBase.msSince(startMs) >= 1000,
+          "Should have waited for the read timeout");
+      assertMatchesRE("Stalled body", e.getMessage());
+      assertTrue(e.getCause() instanceof SocketTimeoutException,
+          "Cause: " + e.getCause());
+    }
+
+    // The connection closed before the end of the body
+    uri = startTruncatingServer(false);
+    try {
+      RestUtil.callRestServiceOnce(restClient, uri, HttpMethod.GET, null,
+          String.class, "Truncated body");
+      fail("Should have thrown LockssRestNetworkException");
+    } catch (LockssRestNetworkException e) {
+      assertMatchesRE("Truncated body", e.getMessage());
+      assertTrue(e.getCause() instanceof ConnectionClosedException,
+          "Cause: " + e.getCause());
+    }
+
+    // A complete body that can't be parsed is not a network error
+    msClient
+        .when(request()
+            .withMethod("GET")
+            .withPath("/badjson"))
+        .respond(response()
+            .withStatusCode(200)
+            .withHeaders(new Header("Content-Type", CT_JSON))
+            .withBody("{not json"));
+    try {
+      RestUtil.callRestServiceOnce(restClient,
+          URI.create("http://localhost:" + port + "/badjson"), HttpMethod.GET,
+          null, Map.class, "Bad JSON");
+      fail("Should have thrown RestClientException");
+    } catch (LockssRestNetworkException e) {
+      fail("Should not be a network error: " + e);
+    } catch (RestClientException e) {
+      assertTrue(e.getCause() instanceof HttpMessageNotReadableException,
+          "Cause: " + e.getCause());
+    }
+  }
+
+  /**
+   * Tests the Accept header computed from the response type.  The expected
+   * values are the ones RestTemplate sent with the default converters plus
+   * the multipart converter, on this module's classpath.
+   */
+  @Test
+  public void testAcceptHeader() throws Exception {
+    assertEquals("text/plain, application/json, application/yaml, application/*+json, */*",
+        acceptFor(String.class));
+    assertEquals("application/json, application/yaml, application/*+json",
+        acceptFor(RestResponseErrorBody.RestResponseError.class));
+    assertEquals("application/json, application/yaml, application/*+json",
+        acceptFor(Map.class));
+    assertEquals("application/json, application/yaml, multipart/form-data, application/*+json",
+        acceptFor(MultipartMessage.class));
+    assertEquals("application/json, application/yaml, application/*+json, */*",
+        acceptFor(InputStreamResource.class));
+    assertEquals("application/octet-stream, application/json, application/yaml, application/*+json, */*",
+        acceptFor(byte[].class));
+    assertEquals("", acceptFor(Void.class));
+
+    // The computed header is sent
+    msClient
+        .when(request()
+            .withMethod("GET")
+            .withPath("/accept"))
+        .respond(response()
+            .withStatusCode(200)
+            .withHeaders(new Header("Content-Type", "text/plain"))
+            .withBody("ok"));
+    URI uri = URI.create("http://localhost:" + port + "/accept");
+    RestClient restClient = RestUtil.getRestClient(1000, 1000);
+
+    RestUtil.exchange(restClient, uri, HttpMethod.GET, null, String.class);
+    assertEquals(List.of(acceptFor(String.class)), lastAcceptHeader());
+
+    // An explicit Accept header is sent unchanged
+    HttpHeaders headers = new HttpHeaders();
+    headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+    RestUtil.exchange(restClient, uri, HttpMethod.GET,
+        new HttpEntity<>(null, headers), String.class);
+    assertEquals(List.of("application/json"), lastAcceptHeader());
+  }
+
+  private String acceptFor(Class<?> responseType) {
+    return RestUtil.getAcceptableMediaTypes(responseType).stream()
+        .map(MediaType::toString)
+        .collect(Collectors.joining(", "));
+  }
+
+  private List<String> lastAcceptHeader() {
+    org.mockserver.model.HttpRequest[] requests =
+        msClient.retrieveRecordedRequests(request().withPath("/accept"));
+    return requests[requests.length - 1].getHeader("Accept");
+  }
+
+  /**
+   * Tests that URI templates are expanded and encoded the way RestTemplate
+   * did.  The expected URI is the one RestTemplate produced.
+   */
+  @Test
+  public void testUriTemplateExpansion() throws Exception {
+    String template = "http://localhost:8080/a/{p}/b?q={q}&r={r}#{f}";
+    String expected = "http://localhost:8080/a/x%20y%2Fz%2541/b" +
+        "?q=a%20b%26c%3Dd+e%25&r=%C3%A9/?#frag%20ment";
+
+    assertEquals(expected, RestUtil.expandUri(template,
+        "x y/z%41", "a b&c=d+e%", "é/?", "frag ment").toString());
+    assertEquals(expected, RestUtil.expandUri(template,
+        Map.of("p", "x y/z%41", "q", "a b&c=d+e%", "r", "é/?",
+            "f", "frag ment")).toString());
+
+    // The String overloads of exchange() send the expanded URI
+    RestClient.Builder builder = RestUtil.getRestClientBuilder(0, 0);
+    MockRestServiceServer mockServer = MockRestServiceServer.bindTo(builder).build();
+    RestClient restClient = builder.build();
+
+    mockServer.expect(requestTo("http://localhost:8080/a/one%2Ftwo/b?q=x%20y"))
+        .andExpect(method(HttpMethod.GET))
+        .andRespond(withSuccess("ok", MediaType.TEXT_PLAIN));
+    mockServer.expect(requestTo("http://localhost:8080/a/three/b?q=z"))
+        .andExpect(method(HttpMethod.GET))
+        .andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+    assertEquals("ok", RestUtil.exchange(restClient,
+        "http://localhost:8080/a/{p}/b?q={q}", HttpMethod.GET, null,
+        String.class, "one/two", "x y").getBody());
+    assertEquals(HttpStatus.NOT_FOUND, RestUtil.exchangeForResponse(restClient,
+        "http://localhost:8080/a/{p}/b?q={q}", HttpMethod.GET, null,
+        String.class, "three", "z").getStatusCode());
+    mockServer.verify();
+  }
+
+  /**
+   * Tests that a RestClient built with a size threshold reads an
+   * InputStreamResource with the large-resource converter, which copies the
+   * body to a deferred temporary file before the response is closed.
+   */
+  @Test
+  public void testLargeResourceConverter() throws Exception {
+    String body = "0123456789".repeat(100);
+    msClient
+        .when(request()
+            .withMethod("GET")
+            .withPath("/resource"))
+        .respond(response()
+            .withStatusCode(200)
+            .withHeaders(new Header("Content-Type", "application/octet-stream"))
+            .withBody(body));
+    URI uri = URI.create("http://localhost:" + port + "/resource");
+
+    // Above the threshold, the body goes to a temporary file in tmpDir,
+    // which is deleted when the stream is closed
+    File tmpDir = getTempDir();
+    RestClient restClient = RestUtil.getRestClient(1000, 1000, 100, tmpDir);
+
+    InputStreamResource resource = RestUtil.exchange(restClient, uri,
+        HttpMethod.GET, null, InputStreamResource.class).getBody();
+    assertEquals(1, tmpDir.listFiles().length);
+
+    try (InputStream in = resource.getInputStream()) {
+      assertEquals(body, new String(in.readAllBytes(), StandardCharsets.US_ASCII));
+    }
+    assertEquals(0, tmpDir.listFiles().length);
+
+    // Below the threshold, the body is held in memory
+    restClient = RestUtil.getRestClient(1000, 1000, 10000, tmpDir);
+    resource = RestUtil.exchange(restClient, uri, HttpMethod.GET, null,
+        InputStreamResource.class).getBody();
+    assertEquals(0, tmpDir.listFiles().length);
+
+    try (InputStream in = resource.getInputStream()) {
+      assertEquals(body, new String(in.readAllBytes(), StandardCharsets.US_ASCII));
     }
   }
 
@@ -547,11 +800,11 @@ public class TestRestUtil extends LockssTestCase5 {
 						  HttpHeaders reqHeaders,
 						  Class<T> responseType)
       throws LockssRestException {
-    return doCallRestService(RestUtil.getRestTemplate(2000, 2000),
+    return doCallRestService(RestUtil.getRestClient(2000, 2000),
 			     url, message, reqHeaders, responseType);
   }
 
-  private <T> ResponseEntity<T> doCallRestService(RestTemplate template,
+  private <T> ResponseEntity<T> doCallRestService(RestClient restClient,
 						  String url, String message,
 						  HttpHeaders reqHeaders,
 						  Class<T> responseType)
@@ -564,7 +817,7 @@ public class TestRestUtil extends LockssTestCase5 {
     log.trace("uri = {}", uri);
 
     // Perform the call.
-    return RestUtil.callRestService(template, uri, HttpMethod.GET,
+    return RestUtil.callRestService(restClient, uri, HttpMethod.GET,
 	new HttpEntity<String>(null, reqHeaders), responseType, message);
   }
 }

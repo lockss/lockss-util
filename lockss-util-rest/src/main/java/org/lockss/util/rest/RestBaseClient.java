@@ -48,7 +48,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 /**
  * Base class for clients of REST services.
@@ -79,7 +79,7 @@ public class RestBaseClient<C extends RestBaseClient<?>> {
 
   // The read timeout, in milliseconds, to access the REST web service.
   private long readTimeout = defaultReadTimeout;
-  private RestTemplate restTemplate;
+  private RestClient restClient;
 
   protected RestBaseClient(final Class<C> selfClass) {
     this.self = selfClass.cast(this);
@@ -97,16 +97,16 @@ public class RestBaseClient<C extends RestBaseClient<?>> {
     return self;
   }
 
-  public C setRestTemplate(RestTemplate restTemplate) {
-    this.restTemplate = restTemplate;
+  public C setRestClient(RestClient restClient) {
+    this.restClient = restClient;
     return self;
   }
 
-  private RestTemplate getRestTemplate() {
-    if (this.restTemplate == null) {
-      this.restTemplate = RestUtil.getRestTemplate(connectTimeout, readTimeout);
+  private RestClient getRestClient() {
+    if (this.restClient == null) {
+      this.restClient = RestUtil.getRestClient(connectTimeout, readTimeout);
     }
-    return this.restTemplate;
+    return this.restClient;
   }
 
   /** Add the headers to the request headers, replacing any that already
@@ -199,7 +199,7 @@ public class RestBaseClient<C extends RestBaseClient<?>> {
 
     // Make the REST call.
     log.trace("Calling RestUtil.callRestService");
-    return RestUtil.callRestService(getRestTemplate(), uri, httpMethod,
+    return RestUtil.callRestService(getRestClient(), uri, httpMethod,
 	new HttpEntity<T>(body, fullRequestHeaders), responseType,
         exceptionMessage, retryBackoffs);
   }
@@ -257,7 +257,7 @@ public class RestBaseClient<C extends RestBaseClient<?>> {
 
     // Make the REST call.
     log.trace("Calling MultipartConnector.requestGet");
-    return new MultipartConnector(uri, fullRequestHeaders).request(getRestTemplate(), httpMethod,
+    return new MultipartConnector(uri, fullRequestHeaders).request(getRestClient(), httpMethod,
 	body, (int)connectTimeout, (int)readTimeout);
   }
 }
